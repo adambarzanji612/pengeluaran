@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kalkulator Keuangan Bulanan</title>
+<style>
+  :root{--bg:#f4f6f8;--card:#fff;--text:#1d2733;--muted:#687385;--line:#dde2e8;--primary:#1f5fbf;--in:#14804a;--out:#c0362c}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+  main{max-width:860px;margin:auto;padding:20px 16px 48px}
+  header{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
+  h1{font-size:22px;margin:0} h2{font-size:16px;margin:0 0 12px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-top:16px}
+  .ringkasan{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+  .ringkasan .card b{display:block;font-size:22px}
+  form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+  label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
+  input,select,button{font:inherit;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--text)}
+  button{cursor:pointer}
+  button.utama{background:var(--primary);border-color:var(--primary);color:#fff}
+  .aksi{display:flex;gap:8px;align-items:end}
+  .in{color:var(--in)} .out{color:var(--out)}
+  .gulir{overflow-x:auto}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th,td{text-align:left;padding:9px 6px;border-bottom:1px solid var(--line)}
+  td.angka,th.angka{text-align:right;white-space:nowrap}
+  td button{padding:3px 8px;font-size:13px;margin-left:4px}
+  .bar{height:8px;background:var(--line);border-radius:4px;margin:4px 0 10px}
+  .bar i{display:block;height:100%;background:var(--out);border-radius:4px}
+  .baris{display:flex;justify-content:space-between;gap:8px}
+  #status{font-size:13px;color:var(--muted);margin:6px 0 0}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Keuangan Bulanan</h1>
+    <div class="aksi">
+      <input type="month" id="bulan" aria-label="Pilih bulan">
+      <button id="masuk" hidden>Masuk dengan Google</button>
+      <button id="keluar" hidden>Keluar</button>
+    </div>
+  </header>
+  <p id="status">Mode lokal: data tersimpan di browser ini.</p>
+
+  <section class="ringkasan">
+    <div class="card">Pemasukan <b class="in" id="totalMasuk"></b></div>
+    <div class="card">Pengeluaran <b class="out" id="totalKeluar"></b></div>
+    <div class="card">Sisa saldo bulan ini <b id="saldo"></b></div>
+  </section>
+
+  <section class="card">
+    <h2 id="judulForm">Tambah transaksi</h2>
+    <form id="form">
+      <label>Jenis
+        <select id="jenis">
+          <option value="keluar">Pengeluaran</option>
+          <option value="masuk">Pemasukan</option>
+        </select>
+      </label>
+      <label>Tanggal <input type="date" id="tanggal" required></label>
+      <label>Kategori <select id="kategori"></select></label>
+      <label>Jumlah (Rp) <input id="jumlah" inputmode="numeric" placeholder="0" required></label>
+      <label>Keterangan <input id="keterangan" maxlength="100" placeholder="Opsional"></label>
+      <div class="aksi">
+        <button class="utama" id="simpan">Simpan</button>
+        <button type="button" id="batal" hidden>Batal</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Pengeluaran per kategori</h2>
+    <div id="rekap"></div>
+  </section>
+
+  <section class="card">
+    <div class="baris"><h2>Daftar transaksi</h2><button id="ekspor">Unduh CSV</button></div>
+    <div class="gulir">
+      <table>
+        <thead><tr><th>Tanggal</th><th>Kategori</th><th>Keterangan</th><th class="angka">Jumlah</th><th></th></tr></thead>
+        <tbody id="daftar"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script type="module">
+// ====== TEMPEL KONFIGURASI FIREBASE ANDA DI SINI ======
+const firebaseConfig = {
+  apiKey: "ISI_API_KEY",
+  authDomain: "ISI_PROJECT.firebaseapp.com",
+  projectId: "ISI_PROJECT_ID",
+  appId: "ISI_APP_ID"
+};
+// ======================================================
+
+const KATEGORI = {
+  masuk: ["Gaji", "Bonus", "Usaha", "Investasi", "Lainnya"],
+  keluar: ["Makan", "Transportasi", "Tempat tinggal", "Tagihan", "Belanja", "Kesehatan", "Pendidikan", "Hiburan", "Tabungan", "Lainnya"]
+};
+const KUNCI = "keuangan-bulanan";
+const $ = id => document.getElementById(id);
+const rupiah = n => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n);
+
+function bacaLokal() {
+  try { return JSON.parse(localStorage.getItem(KUNCI)) || []; } catch { return []; }
+}
+function tulisLokal() {
+  try { localStorage.setItem(KUNCI, JSON.stringify(data)); }
+  catch { $("status").textContent = "Peramban menolak penyimpanan. Data akan hilang saat halaman ditutup."; }
+}
+
+let data = bacaLokal();
+let idEdit = null;
+let cloud = null; // { simpan(t), hapus(id) } setelah login
+
+const sekarang = new Date();
+const hariIni = [sekarang.getFullYear(), sekarang.getMonth() + 1, sekarang.getDate()]
+  .map(n => String(n).padStart(2, "0")).join("-");
+$("tanggal").value = hariIni;
+$("bulan").value = hariIni.slice(0, 7);
+
+function isiKategori() {
+  $("kategori").replaceChildren(...KATEGORI[$("jenis").value].map(k => new Option(k)));
+}
+
+const transaksiBulanIni = () => data
+  .filter(t => t.tanggal.startsWith($("bulan").value))
+  .sort((a, b) => b.tanggal.localeCompare(a.tanggal));
+
+function elemen(tag, teks = "", kelas = "") {
+  const e = document.createElement(tag);
+  e.textContent = teks;
+  e.className = kelas;
+  return e;
+}
+
+function tampilkan() {
+  const list = transaksiBulanIni();
+  const total = j => list.filter(t => t.jenis === j).reduce((s, t) => s + t.jumlah, 0);
+  const masuk = total("masuk"), keluar = total("keluar");
+  $("totalMasuk").textContent = rupiah(masuk);
+  $("totalKeluar").textContent = rupiah(keluar);
+  $("saldo").textContent = rupiah(masuk - keluar);
+  $("saldo").className = masuk - keluar < 0 ? "out" : "in";
+
+  $("daftar").replaceChildren(...list.map(t => {
+    const tr = elemen("tr");
+    const ubah = elemen("button", "Ubah"), hapus = elemen("button", "Hapus");
+    ubah.onclick = () => mulaiEdit(t);
+    hapus.onclick = () => hapusData(t.id);
+    const aksi = elemen("td", "", "angka");
+    aksi.append(ubah, hapus);
+    tr.append(
+      elemen("td", t.tanggal.split("-").reverse().join("/")),
+      elemen("td", t.kategori),
+      elemen("td", t.keterangan),
+      elemen("td", (t.jenis === "masuk" ? "+ " : "− ") + rupiah(t.jumlah), "angka " + (t.jenis === "masuk" ? "in" : "out")),
+      aksi
+    );
+    return tr;
+  }));
+  if (!list.length) {
+    const td = elemen("td", "Belum ada transaksi di bulan ini.");
+    td.colSpan = 5;
+    const tr = elemen("tr");
+    tr.append(td);
+    $("daftar").append(tr);
+  }
+
+  const per = {};
+  list.filter(t => t.jenis === "keluar").forEach(t => per[t.kategori] = (per[t.kategori] || 0) + t.jumlah);
+  $("rekap").replaceChildren(...Object.entries(per).sort((a, b) => b[1] - a[1]).flatMap(([k, n]) => {
+    const persen = Math.round(n / keluar * 100);
+    const baris = elemen("div", "", "baris");
+    baris.append(elemen("span", k), elemen("span", `${rupiah(n)} (${persen}%)`));
+    const bar = elemen("div", "", "bar"), isi = elemen("i");
+    isi.style.width = persen + "%";
+    bar.append(isi);
+    return [baris, bar];
+  }));
+  if (!keluar) $("rekap").textContent = "Belum ada pengeluaran.";
+}
+
+function resetForm() {
+  idEdit = null;
+  $("jumlah").value = "";
+  $("keterangan").value = "";
+  $("judulForm").textContent = "Tambah transaksi";
+  $("batal").hidden = true;
+}
+
+function mulaiEdit(t) {
+  idEdit = t.id;
+  $("jenis").value = t.jenis;
+  isiKategori();
+  $("kategori").value = t.kategori;
+  $("tanggal").value = t.tanggal;
+  $("jumlah").value = t.jumlah.toLocaleString("id-ID");
+  $("keterangan").value = t.keterangan;
+  $("judulForm").textContent = "Ubah transaksi";
+  $("batal").hidden = false;
+  $("form").scrollIntoView({ behavior: "smooth" });
+}
+
+const gagal = e => alert("Gagal menyimpan ke Firebase: " + e.message);
+
+function hapusData(id) {
+  if (!confirm("Hapus transaksi ini?")) return;
+  if (idEdit === id) resetForm();
+  if (cloud) return cloud.hapus(id).catch(gagal);
+  data = data.filter(t => t.id !== id);
+  tulisLokal();
+  tampilkan();
+}
+
+$("form").onsubmit = e => {
+  e.preventDefault();
+  const jumlah = Number($("jumlah").value.replace(/\D/g, ""));
+  if (!jumlah) return alert("Jumlah harus lebih dari 0.");
+  const t = {
+    id: idEdit || Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+    jenis: $("jenis").value,
+    tanggal: $("tanggal").value,
+    kategori: $("kategori").value,
+    jumlah,
+    keterangan: $("keterangan").value.trim()
+  };
+  $("bulan").value = t.tanggal.slice(0, 7);
+  resetForm();
+  if (cloud) return cloud.simpan(t).catch(gagal);
+  data = [...data.filter(x => x.id !== t.id), t];
+  tulisLokal();
+  tampilkan();
+};
+
+$("jumlah").oninput = e => {
+  const angka = e.target.value.replace(/\D/g, "");
+  e.target.value = angka ? Number(angka).toLocaleString("id-ID") : "";
+};
+$("jenis").onchange = isiKategori;
+$("bulan").onchange = tampilkan;
+$("batal").onclick = resetForm;
+
+$("ekspor").onclick = () => {
+  const aman = v => {
+    let s = String(v);
+    if (/^[=+\-@]/.test(s)) s = "'" + s; // cegah teks dibaca sebagai rumus
+    return `"${s.replace(/"/g, '""')}"`;
+  };
+  const baris = [["Tanggal", "Jenis", "Kategori", "Keterangan", "Jumlah"],
+    ...transaksiBulanIni().map(t => [t.tanggal, t.jenis, t.kategori, t.keterangan, t.jumlah])];
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + baris.map(r => r.map(aman).join(",")).join("\n")], { type: "text/csv" }));
+  a.download = `keuangan-${$("bulan").value}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+
+isiKategori();
+tampilkan();
+
+// ====== SAMBUNGAN FIREBASE ======
+async function sambungFirebase() {
+  if (firebaseConfig.apiKey.startsWith("ISI_")) return; // belum diisi: tetap mode lokal
+  const base = "https://www.gstatic.com/firebasejs/12.0.0/";
+  const { initializeApp } = await import(base + "firebase-app.js");
+  const A = await import(base + "firebase-auth.js");
+  const F = await import(base + "firebase-firestore.js");
+  const app = initializeApp(firebaseConfig);
+  const auth = A.getAuth(app);
+  const db = F.getFirestore(app);
+  let berhenti = null;
+
+  $("masuk").onclick = () => A.signInWithPopup(auth, new A.GoogleAuthProvider())
+    .catch(e => alert("Gagal masuk: " + e.message));
+  $("keluar").onclick = () => A.signOut(auth);
+
+  A.onAuthStateChanged(auth, async user => {
+    if (berhenti) berhenti();
+    berhenti = null;
+    resetForm();
+    $("masuk").hidden = !!user;
+    $("keluar").hidden = !user;
+
+    if (!user) {
+      cloud = null;
+      data = bacaLokal();
+      $("status").textContent = "Belum masuk: data tersimpan di browser ini.";
+      return tampilkan();
+    }
+
+    const ref = id => F.doc(db, "users", user.uid, "transaksi", id);
+    cloud = {
+      simpan: t => F.setDoc(ref(t.id), t),
+      hapus: id => F.deleteDoc(ref(id))
+    };
+    data = [];
+    tampilkan();
+    $("status").textContent = "Tersambung ke Firebase sebagai " + user.email;
+
+    berhenti = F.onSnapshot(F.collection(db, "users", user.uid, "transaksi"),
+      snap => { data = snap.docs.map(d => d.data()); tampilkan(); },
+      e => $("status").textContent = "Gagal membaca data: " + e.message);
+
+    // Tawarkan memindahkan data lokal ke akun
+    const lokal = bacaLokal();
+    if (lokal.length && confirm(`Pindahkan ${lokal.length} transaksi di browser ini ke akun ${user.email}?`)) {
+      try {
+        await Promise.all(lokal.map(cloud.simpan));
+        localStorage.removeItem(KUNCI);
+      } catch (e) { gagal(e); }
+    }
+  });
+}
+sambungFirebase().catch(e => $("status").textContent = "Firebase gagal dimuat: " + e.message);
+</script>
+</body>
+</html>
